@@ -1,0 +1,143 @@
+# bedaya_playground
+
+A small Flutter app built on [`bedaya_mqtt`](https://pub.dev/packages/bedaya_mqtt):
+a phone and a laptop talk to each other over MQTT. One acts as a **Device**,
+the other as a **Controller**.
+
+It's also a worked example of using `bedaya_mqtt` in a Flutter app: client
+lifecycle in `initState`/`dispose`, connection state, telemetry, commands
+with acks, the device list, and widget tests with the in-memory broker.
+
+## What it does
+
+When the app opens, pick a role.
+
+**Device** (`client.asDevice(id)`)
+- Connects as `phone-123` on Android and `laptop-123` everywhere else.
+- Every 5 seconds publishes telemetry: `{"battery": 87, "relay": false}`.
+- Answers the `relay` command (`Command.relay(on:)`): turns the phone's
+  torch on or off, and shows a big lamp on screen on every platform. Every
+  command gets an ack, also a failed one (for example the torch is busy, or
+  the command is unknown). After each `relay` command it publishes telemetry
+  at once, so the controller sees the new state right away.
+- Also shows the battery and the accelerometer on screen.
+
+**Controller** (`client.devices`, `client.device(id)`)
+- Lists every device under the topic prefix (by id), with online /
+  offline and when it was last seen.
+- Shows each device's battery from its latest telemetry.
+- Has a relay switch per device. It sends `Command.relay(on:)` and shows the
+  result: the ack, the device's error, or the timeout (10 s) when the device
+  doesn't answer.
+- The switch shows the state the **device reports** (telemetry `relay`),
+  not the last command sent. A command sent while the device is offline is
+  never delivered later, so the device is the source of truth.
+
+Either role runs on either platform: phone ↔ laptop, laptop ↔ phone, and so
+on. Run two instances to try it.
+
+## Running it
+
+```bash
+flutter pub get
+
+# Laptop
+flutter run -d linux        # or -d macos, -d windows
+
+# Phone (USB or wireless debugging)
+flutter run
+```
+
+Then pick **Device** on one side and **Controller** on the other.
+
+### Broker and topic prefix
+
+The settings are in [`lib/mqtt_config.dart`](lib/mqtt_config.dart). By
+default the app uses the free public broker `broker.hivemq.com` (port 1883,
+no login).
+
+That broker is shared by everyone, so:
+
+- **Change `topicPrefix`** to something random and keep it the same on both
+  sides. With a guessable prefix, other people can see your devices and
+  switch your torch. A random prefix only avoids collisions; it doesn't
+  protect anything.
+- Device and Controller must use the **same** prefix, or they never see
+  each other (and there is no error).
+
+Device status is retained by the broker, so a device id you used once keeps
+showing up as offline. To remove one:
+
+```bash
+mosquitto_pub -h broker.hivemq.com -t '<prefix>/<device-id>/status' -r -n
+```
+
+To watch the raw messages:
+
+```bash
+mosquitto_sub -h broker.hivemq.com -t '<prefix>/#' -v
+```
+
+The client logs every step (connect, reconnect, publish, receive) to the
+console through `ClientConfig.logger`.
+
+## Platform setup
+
+Already done in this repo; listed here because it's easy to miss in your own
+app:
+
+| Platform | Setting | Without it |
+|---|---|---|
+| Android | `INTERNET` permission in `android/app/src/main/AndroidManifest.xml` | Release builds can't connect. Debug builds still work, because Flutter adds `INTERNET` to the debug manifest, so the problem only shows up in release. |
+| macOS | `com.apple.security.network.client` in both `macos/Runner/*.entitlements` | No network at all (app sandbox). |
+| iOS | `NSMotionUsageDescription` in `ios/Runner/Info.plist` | `sensors_plus` may crash the app. |
+
+The torch needs no permission.
+
+### Plugins and where they work
+
+| Plugin | Android | iOS | Linux | Windows | macOS |
+|---|---|---|---|---|---|
+| `battery_plus` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `sensors_plus` | ✓ | ✓ | ✗ | ✗ | ✗ |
+| `torch_light` | ✓ | ✓ | ✗ | ✗ | ✗ |
+
+On a desktop the Device screen shows the lamp but has no torch, and the
+accelerometer is not available (`sensors_plus` logs a
+`MissingPluginException`, which is harmless). On a computer without a
+battery, `battery_plus` reports `0`.
+
+## Project layout
+
+| File | What's in it |
+|---|---|
+| [`lib/main.dart`](lib/main.dart) | App entry and the **Device** screen. |
+| [`lib/role_page.dart`](lib/role_page.dart) | First screen: pick Device or Controller. |
+| [`lib/controller_page.dart`](lib/controller_page.dart) | The **Controller** screen. |
+| [`lib/mqtt_config.dart`](lib/mqtt_config.dart) | Broker settings, and `createPlaygroundClient`, which tests replace. |
+| [`test/controller_page_test.dart`](test/controller_page_test.dart) | Controller tests against the in-memory broker. |
+| [`api-notes.md`](api-notes.md) | What was missing, unclear or broken in `bedaya_mqtt` while building this app, for its next version. |
+
+## Tests
+
+```bash
+flutter test
+```
+
+The Controller tests use `MemoryBroker` and `MemoryTransport` from
+`package:bedaya_mqtt/testing.dart`: no network, no real broker. They check
+that a device and its battery appear, that the relay switch sends the
+command and shows the ack, and that a device which loses its network (Last
+Will) shows offline.
+
+Two things to know when testing `bedaya_mqtt` with `testWidgets`, which runs
+on a fake clock:
+
+- A plain `await client.connect()` never completes. Pump the clock until the
+  future is done (see `run` in the test file), and create the clients inside
+  the test body, not in `setUp`.
+- `client.close()` doesn't complete on the fake clock, even when pumped. Run
+  it on the real clock: `await tester.runAsync(client.close)`.
+
+The screens build their own client in `initState`; tests give them one that
+talks to the in-memory broker by replacing `createPlaygroundClient`.
