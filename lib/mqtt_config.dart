@@ -11,6 +11,9 @@ ClientConfig playgroundConfig() => ClientConfig(
   port: 1883,
   topicPrefix: 'example-app-123',
   retryFirstConnect: true,
+  // The offline queue (used by `state`, acks and our `alarmTopic`): an
+  // alarm older than this is skipped instead of arriving very late.
+  queueTtl: const Duration(minutes: 10),
   logger: (record) => debugPrint('$record'),
 );
 

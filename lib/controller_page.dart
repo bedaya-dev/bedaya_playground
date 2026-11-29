@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bedaya_mqtt/bedaya_mqtt.dart';
 import 'package:flutter/material.dart';
 
+import 'alarm.dart';
 import 'mqtt_config.dart';
 
 /// Watches the devices and (later) sends them commands.
@@ -28,6 +29,13 @@ class _ControllerPageState extends State<ControllerPage> {
   MqttConnectionState? _state;
   StreamSubscription<Map<String, DeviceInfo>>? _devicesSubscription;
   NetworkReconnector? _networkReconnector;
+
+  // Our own topic: the registry doesn't know it, so subscribe to it for
+  // every device (`{prefix}/+/alarm`), like the telemetry before 0.3.0.
+  StreamSubscription<TopicMessage<Alarm>>? _alarmSubscription;
+
+  /// Alarms per device, newest first, with when each arrived here.
+  final Map<String, List<({Alarm alarm, DateTime arrived})>> _alarms = {};
   // Everything the list shows comes from here: online, lastSeen, the last
   // telemetry (battery) and the reported state (relay).
   Map<String, DeviceInfo> _devices = const {};
@@ -41,6 +49,17 @@ class _ControllerPageState extends State<ControllerPage> {
     super.initState();
     _client = createPlaygroundClient();
     _networkReconnector = NetworkReconnector(_client);
+    _alarmSubscription = _client.subscribe(alarmTopic).listen((message) {
+      final id = message.params['deviceId'];
+      if (id == null) return;
+      final alarm = message.value;
+      debugPrint('alarm from $id: $alarm');
+      setState(() {
+        final list = _alarms.putIfAbsent(id, () => []);
+        list.insert(0, (alarm: alarm, arrived: DateTime.now()));
+        if (list.length > 20) list.removeLast();
+      });
+    });
     _stateSubscription = _client.connectionStates.listen((state) {
       setState(() => _state = state);
     });
@@ -75,6 +94,7 @@ class _ControllerPageState extends State<ControllerPage> {
     _stateSubscription?.cancel();
     _devicesSubscription?.cancel();
     _networkReconnector?.cancel();
+    _alarmSubscription?.cancel();
     _client.close();
     super.dispose();
   }
@@ -122,11 +142,13 @@ class _ControllerPageState extends State<ControllerPage> {
             [
               '${device.online ? 'online' : 'offline'} · ${_lastSeenLabel(device)}',
               ?_readingsLine(device),
+              ?_alarmLine(device.id),
               ?_relayResult[device.id],
             ].join('\n'),
           ),
           isThreeLine:
               _readingsLine(device) != null ||
+              _alarmLine(device.id) != null ||
               _relayResult.containsKey(device.id),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
@@ -275,6 +297,27 @@ class _ControllerPageState extends State<ControllerPage> {
       parts.add('accel ${f(x)}, ${f(y)}, ${f(z)}');
     }
     return parts.isEmpty ? null : parts.join(' · ');
+  }
+
+  /// The newest alarm from this device, how many there were, and how late
+  /// it arrived: a queued one (raised while the device was offline) arrives
+  /// after the reconnect, so `at` and `arrived` differ.
+  String? _alarmLine(String deviceId) {
+    final list = _alarms[deviceId];
+    if (list == null || list.isEmpty) return null;
+    final (:alarm, :arrived) = list.first;
+    final late = arrived.difference(alarm.at);
+    final when = _clock(alarm.at.toLocal());
+    final lateness = late.inSeconds >= 5
+        ? ', arrived ${late.inSeconds} s late'
+        : '';
+    final count = list.length > 1 ? ' (${list.length} alarms)' : '';
+    return '⚠ ${alarm.message} at $when$lateness$count';
+  }
+
+  String _clock(DateTime t) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
   }
 
   String _lastSeenLabel(DeviceInfo device) {

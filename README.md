@@ -31,6 +31,12 @@ When the app opens, pick a role.
   torch on or off, and shows a big lamp on screen on every platform. It
   reports the new state, then acks. Every command gets an ack, also a
   failed one (for example the torch is busy, or the command is unknown).
+- Raises an **alarm** on its own typed topic, `{prefix}/{id}/alarm`
+  (`Topic.json` with an `Alarm` class, in `lib/alarm.dart`): when the phone
+  is shaken, when the battery drops below 20%, or from a "Send test alarm"
+  button. The topic uses `OfflinePolicy.queue`, so an alarm raised while
+  offline is kept and sent after the reconnect (telemetry is dropped
+  instead). The queue drops alarms older than 10 minutes (`queueTtl`).
 - When the screen closes, it turns the lamp off, reports `{"relay": false}`
   and waits for the broker (up to 2 s), then closes the client. Otherwise
   the broker would keep `{"relay": true}` next to `{"online": false}`.
@@ -54,8 +60,12 @@ When the app opens, pick a role.
   never delivered later, so the device is the source of truth. For an
   offline device it is the last known state.
 
-Everything the list shows comes from `client.devices`; there is no other
-subscription.
+- Shows each device's latest alarm, how many there were, and how late it
+  arrived (a queued one arrives after the device reconnects).
+
+Everything else in the list comes from `client.devices`; the only other
+subscription is the alarm topic (`{prefix}/+/alarm`), which the registry
+doesn't know.
 
 Either role runs on either platform: phone ↔ laptop, laptop ↔ phone, and so
 on. Run two instances to try it.
@@ -158,6 +168,7 @@ battery, `battery_plus` reports `0`.
 | [`lib/device_page.dart`](lib/device_page.dart) | The **Device** screen. |
 | [`lib/role_page.dart`](lib/role_page.dart) | First screen: pick Device or Controller. |
 | [`lib/controller_page.dart`](lib/controller_page.dart) | The **Controller** screen. |
+| [`lib/alarm.dart`](lib/alarm.dart) | `Alarm` and `alarmTopic`, our own typed topic with the offline queue. |
 | [`lib/mqtt_config.dart`](lib/mqtt_config.dart) | Broker settings; `createPlaygroundClient` and `networkBack`, which tests replace; `NetworkReconnector`. |
 | [`test/controller_page_test.dart`](test/controller_page_test.dart) | Controller tests against the in-memory broker. |
 | [`api-notes.md`](api-notes.md) | What was missing, unclear or broken in `bedaya_mqtt` while building this app, for its next version. |

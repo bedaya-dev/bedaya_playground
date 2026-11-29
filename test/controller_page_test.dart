@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:bedaya_mqtt/bedaya_mqtt.dart';
 import 'package:bedaya_mqtt/testing.dart';
+import 'package:bedaya_playground/alarm.dart';
 import 'package:bedaya_playground/controller_page.dart';
 import 'package:bedaya_playground/mqtt_config.dart';
 import 'package:flutter/material.dart';
@@ -131,6 +132,51 @@ void main() {
     expect(find.byIcon(Icons.battery_std), findsOneWidget);
     expect(find.byIcon(Icons.battery_charging_full), findsNothing);
     expect(find.textContaining('battery '), findsNothing);
+    await closeAll(tester);
+  });
+
+  testWidgets('shows an alarm from a device', (tester) async {
+    createPhone();
+    await phoneClient.connect();
+    await openController(tester);
+
+    final result = await phone.publish(
+      alarmTopic,
+      Alarm(kind: 'shake', message: 'shaken (31 m/s²)'),
+    );
+    await settle(tester);
+
+    expect(result, PublishResult.sent);
+    expect(find.textContaining('⚠ shaken (31 m/s²) at'), findsOneWidget);
+    await closeAll(tester);
+  });
+
+  testWidgets('an alarm raised offline arrives after the reconnect', (
+    tester,
+  ) async {
+    createPhone();
+    await phoneClient.connect();
+    await openController(tester);
+
+    // The phone loses its network (it reconnects by itself about 1 s later).
+    phoneTransport.drop();
+    final alarm = await phone.publish(
+      alarmTopic,
+      Alarm(kind: 'test', message: 'raised offline'),
+    );
+    final reading = await phone.publish(
+      BedayaTopics.telemetry,
+      Telemetry({'battery': 42}),
+    );
+    // The difference between the two policies:
+    expect(alarm, PublishResult.queued); // OfflinePolicy.queue
+    expect(reading, PublishResult.dropped); // OfflinePolicy.drop
+
+    await settle(tester);
+    await settle(tester);
+    expect(find.textContaining('online'), findsOneWidget);
+    expect(find.textContaining('⚠ raised offline'), findsOneWidget);
+    expect(find.text('42%'), findsNothing); // the reading never arrives
     await closeAll(tester);
   });
 

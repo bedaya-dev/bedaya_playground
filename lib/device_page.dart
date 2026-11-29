@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:battery_plus/battery_plus.dart';
 import 'package:bedaya_mqtt/bedaya_mqtt.dart';
+import 'package:bedaya_playground/alarm.dart';
 import 'package:bedaya_playground/mqtt_config.dart';
 import 'package:flutter/material.dart';
 import 'package:sensors_plus/sensors_plus.dart';
@@ -36,6 +38,11 @@ class _DevicePageState extends State<DevicePage> {
   bool _lampOn = false;
   String? _lastCommand;
 
+  /// The last alarm raised here and what publish() did with it.
+  String? _lastAlarm;
+  DateTime? _lastShake;
+  bool _batteryLowSent = false;
+
   @override
   void initState() {
     super.initState();
@@ -44,6 +51,7 @@ class _DevicePageState extends State<DevicePage> {
         setState(() {
           _accelerometerValues = <double>[event.x, event.y, event.z];
         });
+        _checkShake(event);
       },
       onError: (Object error) {
         // No accelerometer on this device/platform (e.g. Linux desktop).
@@ -152,11 +160,56 @@ class _DevicePageState extends State<DevicePage> {
     }
   }
 
+  /// A shake is a jolt well above gravity (about 9.8 m/s² at rest). At
+  /// most one alarm every 3 s, because one shake gives many readings.
+  void _checkShake(AccelerometerEvent event) {
+    final strength = sqrt(
+      event.x * event.x + event.y * event.y + event.z * event.z,
+    );
+    if (strength < 25) return;
+    final now = DateTime.now();
+    if (_lastShake != null && now.difference(_lastShake!).inSeconds < 3) {
+      return;
+    }
+    _lastShake = now;
+    _raiseAlarm('shake', 'shaken (${strength.toStringAsFixed(0)} m/s²)');
+  }
+
+  /// Publishes an alarm on our own topic. While offline it is queued
+  /// (`alarmTopic` uses `OfflinePolicy.queue`) and sent after the
+  /// reconnect, so the log says `queued`, not `dropped` like telemetry.
+  Future<void> _raiseAlarm(String kind, String message) async {
+    final device = _device;
+    if (device == null) return;
+    final alarm = Alarm(kind: kind, message: message);
+    String what;
+    try {
+      final result = await device.publish(alarmTopic, alarm);
+      what = switch (result) {
+        PublishResult.sent => 'sent',
+        PublishResult.queued => 'queued (offline), sent after reconnect',
+        PublishResult.dropped => 'dropped',
+      };
+    } on Exception catch (error) {
+      what = 'failed: $error';
+    }
+    debugPrint('alarm $kind: $what');
+    if (mounted) setState(() => _lastAlarm = '$kind: $what');
+  }
+
   Future<void> _publishTelemetry() async {
     final device = _device;
     if (device == null) return;
     try {
       final level = await battery.batteryLevel;
+      // Once when it drops below 20%, again only after it went back above
+      // 25%. Level 0 means "no battery" (a laptop), not empty.
+      if (level > 0 && level < 20 && !_batteryLowSent) {
+        _batteryLowSent = true;
+        unawaited(_raiseAlarm('battery_low', 'battery at $level%'));
+      } else if (level >= 25) {
+        _batteryLowSent = false;
+      }
       // Readings only. The relay is state, not a reading: see _reportState.
       // A flat object of numbers, booleans and strings, so the controller
       // reads each with number(), flag() or text().
@@ -290,6 +343,15 @@ class _DevicePageState extends State<DevicePage> {
               _lastCommand ?? 'Lamp ${_lampOn ? 'on' : 'off'}',
               style: Theme.of(context).textTheme.titleMedium,
             ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              // For the laptop (no accelerometer) and for tests: shaking is
+              // the phone's way.
+              onPressed: () => _raiseAlarm('test', 'test alarm'),
+              icon: const Icon(Icons.warning_amber),
+              label: const Text('Send test alarm'),
+            ),
+            if (_lastAlarm != null) Text('Last alarm: $_lastAlarm'),
             const SizedBox(height: 24),
             const Text('You have pushed the button this many times:'),
             Text(

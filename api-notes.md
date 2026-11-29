@@ -6,9 +6,13 @@ the next version. Newest at the top. Format: see `CLAUDE.md`.
 
 ## Plan for the next version
 
-No open findings. Everything found so far is fixed (0.3.0 and 0.3.1) and
-checked in the app. New entries go under `## Findings` and into a plan
-here.
+1 open finding (missing), found while adding an alarm on our own topic with
+the offline queue (on 0.3.1). Everything found before is fixed (0.3.0 and
+0.3.1) and checked in the app.
+
+| Item | Type | Change |
+|---|---|---|
+| [After `PublishResult.queued` the app can't learn what became of the message](#after-publishresultqueued-the-app-cant-learn-what-became-of-the-message) | missing | A way to learn that a queued message was sent or thrown away (TTL, full queue), for example a future on the result or a queue event stream; at least report TTL drops on `client.errors`, like a full queue. |
 
 ## Done in 0.3.1
 
@@ -65,6 +69,14 @@ and with `MemoryBroker`. No surprises in:
   10 s, with a clear message;
 - `MemoryBroker`: wildcards, retained messages, Last Will with `drop()`,
   `stop()`/`start()`;
+- 0.3.1: our own typed topic (`Topic.json` with an `Alarm` class and its
+  `fromJson`/`toJson`) worked on the first try, and
+  `OfflinePolicy.queue` did what the Offline queue table says: on the
+  phone, an alarm raised with the network off returned
+  `PublishResult.queued` (`offline: queued .../alarm (1 waiting)`), and
+  reached the broker 48 s later, right after the reconnect (`sending 1
+  queued messages`); telemetry at the same time was `dropped`. Same in a
+  widget test with `MemoryTransport.drop()`.
 - 0.3.0: device state retained and delivered before the ack, `forgetDevice`
   on the real broker, `send()` waiting for the connection within its
   timeout (as its doc comment says).
@@ -78,6 +90,13 @@ and with `MemoryBroker`. No surprises in:
 - What happened: needed "wait until connected" in initState, had to filter connectionStates by hand.
 - Suggestion: add client.whenConnected.
 -->
+
+### After `PublishResult.queued` the app can't learn what became of the message
+- Type: missing
+- Status: open, planned for the next version.
+- Where: BedayaClient.publish / DeviceEndpoint.publish, PublishResult.queued, ClientConfig.queueTtl, client.errors (0.3.1)
+- What happened: the Device raises alarms on our own topic `{deviceId}/alarm` (`Topic.json`, `OfflinePolicy.queue`, `queueTtl` 10 min). On the phone with the network off, `publish` returned `PublishResult.queued`, and 48 s later, after the reconnect, the alarm reached the broker (`sending 1 queued messages`). That worked, but the app only knew the first half: after `queued` there is no way to learn whether the message was then sent (and when), or thrown away. The Offline queue docs say a message older than `queueTtl` is "Not reported; it is skipped when the queue is sent", and a full queue goes to `client.errors` without saying which publish it was. The trace `sending 1 queued messages` doesn't name the messages either. So the Device screen's "queued (offline), sent after reconnect" is a guess: an alarm the TTL drops would still say that, and nothing would tell the app or the user that it never arrived. For an alarm, which is the README's own example of a topic that "should arrive, even late", that's the case that matters.
+- Suggestion: give the caller a way to follow a queued message, for example a `Future` on the result that completes when it is finally sent or dropped (`sent`, `expired`, `pushedOut`), or a `client.queueEvents` stream with the topic and the outcome. At least report TTL drops on `client.errors` (like `MessageDroppedException` for a full queue), with the topic, and say in the Offline queue docs that after `queued` the app gets no confirmation.
 
 ### What happens when Android blocks a background app's network is not documented
 - Type: undocumented
