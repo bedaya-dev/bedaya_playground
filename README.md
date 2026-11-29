@@ -14,24 +14,35 @@ When the app opens, pick a role.
 
 **Device** (`client.asDevice(id)`)
 - Connects as `phone-123` on Android and `laptop-123` everywhere else.
-- Every 5 seconds publishes telemetry: `{"battery": 87, "relay": false}`.
+- Every 5 seconds publishes telemetry: `{"battery": 87}`, and logs whether
+  it was sent or dropped (offline), from the `PublishResult` that
+  `publish` returns.
+- Reports its state, `{"relay": false}`, with `reportState`: once after
+  connecting and after every change. The state is retained, so a
+  controller learns it even when it starts later.
 - Answers the `relay` command (`Command.relay(on:)`): turns the phone's
-  torch on or off, and shows a big lamp on screen on every platform. Every
-  command gets an ack, also a failed one (for example the torch is busy, or
-  the command is unknown). After each `relay` command it publishes telemetry
-  at once, so the controller sees the new state right away.
+  torch on or off, and shows a big lamp on screen on every platform. It
+  reports the new state, then acks. Every command gets an ack, also a
+  failed one (for example the torch is busy, or the command is unknown).
 - Also shows the battery and the accelerometer on screen.
 
 **Controller** (`client.devices`, `client.device(id)`)
 - Lists every device under the topic prefix (by id), with online /
   offline and when it was last seen.
-- Shows each device's battery from its latest telemetry.
+- Shows each device's battery from its latest telemetry
+  (`DeviceInfo.lastTelemetry`).
 - Has a relay switch per device. It sends `Command.relay(on:)` and shows the
   result: the ack, the device's error, or the timeout (10 s) when the device
-  doesn't answer.
-- The switch shows the state the **device reports** (telemetry `relay`),
+  doesn't answer. The switch is disabled while the controller itself isn't
+  connected, because `send()` would wait for the connection without saying
+  so.
+- The switch shows the state the **device reports** (`DeviceInfo.state`),
   not the last command sent. A command sent while the device is offline is
-  never delivered later, so the device is the source of truth.
+  never delivered later, so the device is the source of truth. For an
+  offline device it is the last known state.
+
+Everything the list shows comes from `client.devices`; there is no other
+subscription.
 
 Either role runs on either platform: phone ↔ laptop, laptop ↔ phone, and so
 on. Run two instances to try it.
@@ -66,10 +77,14 @@ That broker is shared by everyone, so:
   each other (and there is no error).
 
 Device status is retained by the broker, so a device id you used once keeps
-showing up as offline. To remove one:
+showing up as offline. To remove one, tap the bin icon next to an offline
+device in the Controller (`client.forgetDevice(id)`). It clears the
+device's retained status and state, and every running Controller drops it.
+Without the app:
 
 ```bash
 mosquitto_pub -h broker.hivemq.com -t '<prefix>/<device-id>/status' -r -n
+mosquitto_pub -h broker.hivemq.com -t '<prefix>/<device-id>/state' -r -n
 ```
 
 To watch the raw messages:
@@ -80,6 +95,20 @@ mosquitto_sub -h broker.hivemq.com -t '<prefix>/#' -v
 
 The client logs every step (connect, reconnect, publish, receive) to the
 console through `ClientConfig.logger`.
+
+When the network comes back (from `connectivity_plus`), both screens call
+`client.reconnectNow()`, so they don't wait for the next retry, which can
+be up to 30 seconds away after a few failed attempts. The network often
+changes more than once at first (mobile data, then Wi-Fi), and the first
+attempt can fail, so they also try again
+after 2, 5 and 10 seconds until connected (`NetworkReconnector` in
+`lib/mqtt_config.dart`).
+
+On Android, an app in the background loses its network after a few seconds
+even while the phone is online, so the connection drops (and the Device
+shows offline). When the app comes back to the foreground no network event
+comes, so both screens also call `reconnectNow()` on
+`AppLifecycleState.resumed`.
 
 ## Platform setup
 
@@ -101,6 +130,7 @@ The torch needs no permission.
 | `battery_plus` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `sensors_plus` | ✓ | ✓ | ✗ | ✗ | ✗ |
 | `torch_light` | ✓ | ✓ | ✗ | ✗ | ✗ |
+| `connectivity_plus` | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 On a desktop the Device screen shows the lamp but has no torch, and the
 accelerometer is not available (`sensors_plus` logs a
@@ -127,8 +157,9 @@ flutter test
 The Controller tests use `MemoryBroker` and `MemoryTransport` from
 `package:bedaya_mqtt/testing.dart`: no network, no real broker. They check
 that a device and its battery appear, that the relay switch sends the
-command and shows the ack, and that a device which loses its network (Last
-Will) shows offline.
+command, shows the ack and follows the reported state, that a device which
+loses its network (Last Will) shows offline, and that its retained relay
+state is still shown then.
 
 Two things to know when testing `bedaya_mqtt` with `testWidgets`, which runs
 on a fake clock:
@@ -136,8 +167,9 @@ on a fake clock:
 - A plain `await client.connect()` never completes. Pump the clock until the
   future is done (see `run` in the test file), and create the clients inside
   the test body, not in `setUp`.
-- `client.close()` doesn't complete on the fake clock, even when pumped. Run
-  it on the real clock: `await tester.runAsync(client.close)`.
+- `client.close()` needs the same pumping (`run(tester, client.close())`).
+  Before `bedaya_mqtt` 0.3.0 it never completed on the fake clock and had to
+  run on the real one with `tester.runAsync`.
 
 The screens build their own client in `initState`; tests give them one that
 talks to the in-memory broker by replacing `createPlaygroundClient`.

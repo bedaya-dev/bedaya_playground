@@ -11,7 +11,8 @@ import 'mqtt_config.dart';
 /// controller is not a device.
 /// Step 3c: list every device under the prefix with online/offline and
 /// last seen, from `client.devices`.
-/// Step 3d: show each device's latest telemetry (battery) next to it.
+/// Step 3d: show each device's latest telemetry (battery) next to it, and
+/// (0.3.0) its reported state, both from `DeviceInfo`.
 /// Step 4: a relay switch per device that sends `Command.relay(on:)` and
 /// shows the ack, the failure, or the timeout.
 class ControllerPage extends StatefulWidget {
@@ -26,12 +27,10 @@ class _ControllerPageState extends State<ControllerPage> {
   StreamSubscription<MqttConnectionState>? _stateSubscription;
   MqttConnectionState? _state;
   StreamSubscription<Map<String, DeviceInfo>>? _devicesSubscription;
+  NetworkReconnector? _networkReconnector;
+  // Everything the list shows comes from here: online, lastSeen, the last
+  // telemetry (battery) and the reported state (relay).
   Map<String, DeviceInfo> _devices = const {};
-
-  // The registry sees every telemetry message (it updates lastSeen from
-  // them) but doesn't keep the values, so keep the latest one per device here.
-  StreamSubscription<TopicMessage<Telemetry>>? _telemetrySubscription;
-  final Map<String, Telemetry> _telemetry = {};
 
   /// Result of the last relay command per device, shown under it.
   final Map<String, String> _relayResult = {};
@@ -41,6 +40,7 @@ class _ControllerPageState extends State<ControllerPage> {
   void initState() {
     super.initState();
     _client = createPlaygroundClient();
+    _networkReconnector = NetworkReconnector(_client);
     _stateSubscription = _client.connectionStates.listen((state) {
       setState(() => _state = state);
     });
@@ -52,16 +52,6 @@ class _ControllerPageState extends State<ControllerPage> {
     _devicesSubscription = registry.changes.listen((all) {
       debugPrint('devices changed: ${all.values.join(', ')}');
       setState(() => _devices = all);
-    });
-
-    // One wildcard subscription for all devices: `{prefix}/+/telemetry`.
-    // The device id comes from the topic, in `params['deviceId']`.
-    _telemetrySubscription = _client.subscribe(BedayaTopics.telemetry).listen((
-      message,
-    ) {
-      final id = message.params['deviceId'];
-      if (id == null) return;
-      setState(() => _telemetry[id] = message.value);
     });
 
     _connect();
@@ -84,7 +74,7 @@ class _ControllerPageState extends State<ControllerPage> {
   void dispose() {
     _stateSubscription?.cancel();
     _devicesSubscription?.cancel();
-    _telemetrySubscription?.cancel();
+    _networkReconnector?.cancel();
     _client.close();
     super.dispose();
   }
@@ -140,21 +130,70 @@ class _ControllerPageState extends State<ControllerPage> {
             children: [
               ?_batteryLabel(device.id),
               const SizedBox(width: 8),
-              // Left enabled for offline devices on purpose, to see the
-              // timeout.
               Switch(
-                // The device's reported state (telemetry `relay`), not the
-                // last command sent: that one may never have arrived.
+                // The device's reported state, not the last command sent:
+                // that one may never have arrived.
                 value: _relayState(device.id) ?? false,
-                onChanged: _sending.contains(device.id)
+                // Disabled while this controller isn't connected: send()
+                // would wait silently for the connection (up to its 10s
+                // timeout). The state line at the top says why. Left
+                // enabled for offline *devices* on purpose, to see the
+                // timeout.
+                onChanged: _state is! Connected || _sending.contains(device.id)
                     ? null
                     : (on) => _sendRelay(device.id, on),
               ),
+              // Only for offline devices: one that is running comes back
+              // with its next message (see forgetDevice docs).
+              if (!device.online)
+                IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  tooltip: 'Forget ${device.id}',
+                  onPressed: _state is Connected
+                      ? () => _forgetDevice(device.id)
+                      : null,
+                ),
             ],
           ),
         );
       },
     );
+  }
+
+  /// Removes an old device from the broker (its retained status and
+  /// state). Every listening registry then drops it, so the list updates
+  /// through `changes`, here and in other controllers.
+  Future<void> _forgetDevice(String deviceId) async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Forget $deviceId?'),
+        content: const Text(
+          'Removes it from the broker. If it is still running somewhere, '
+          'it shows up again when it next connects.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Forget'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true) return;
+    try {
+      await _client.forgetDevice(deviceId);
+      _relayResult.remove(deviceId);
+    } on ConnectionException catch (e) {
+      // Never queued: sent late, it could erase a device that came back.
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Not forgotten: $e')));
+    }
   }
 
   Future<void> _sendRelay(String deviceId, bool on) async {
@@ -166,10 +205,8 @@ class _ControllerPageState extends State<ControllerPage> {
     try {
       final ack = await _client.device(deviceId).send(Command.relay(on: on));
       if (ack.ok) {
-        // Show the new state until the device's own telemetry confirms it
-        // (it publishes right after the ack).
-        final old = _telemetry[deviceId]?.values ?? const {};
-        _telemetry[deviceId] = Telemetry({...old, 'relay': on});
+        // No need to move the switch here: the device reports its state
+        // before the ack, and the registry's `changes` moves it.
         result = 'relay ${on ? 'on' : 'off'} ✓';
       } else {
         result = 'device said: ${ack.error}';
@@ -190,17 +227,16 @@ class _ControllerPageState extends State<ControllerPage> {
     });
   }
 
-  /// The relay state the device last reported, or null if unknown (no
-  /// telemetry yet, or a device that doesn't report it).
-  bool? _relayState(String deviceId) {
-    final relay = _telemetry[deviceId]?['relay'];
-    return relay is bool ? relay : null;
-  }
+  /// The relay state the device last reported (retained, so known right
+  /// after connecting, also while it's offline), or null if it never
+  /// reported one.
+  bool? _relayState(String deviceId) =>
+      _devices[deviceId]?.state?.flag('relay');
 
   /// The battery from the device's latest telemetry, or nothing if none
-  /// arrived yet (or it has no `battery` reading).
+  /// arrived yet (telemetry isn't retained) or it has no `battery` reading.
   Widget? _batteryLabel(String deviceId) {
-    final battery = _telemetry[deviceId]?.number('battery');
+    final battery = _devices[deviceId]?.lastTelemetry?.number('battery');
     if (battery == null) return null;
     return Row(
       mainAxisSize: MainAxisSize.min,

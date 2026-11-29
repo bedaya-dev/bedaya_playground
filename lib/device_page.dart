@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:io';
 
@@ -30,6 +29,7 @@ class _DevicePageState extends State<DevicePage> {
   DeviceEndpoint? _device;
   Timer? _telemetryTimer;
   StreamSubscription<Command>? _commandSubscription;
+  NetworkReconnector? _networkReconnector;
 
   /// The relay's state, set by the `relay` command. Shown as a big lamp on
   /// every platform; on a phone it also drives the torch.
@@ -59,6 +59,7 @@ class _DevicePageState extends State<DevicePage> {
       });
     });
     deviceClient = createPlaygroundClient();
+    _networkReconnector = NetworkReconnector(deviceClient!);
 
     deviceClient?.connectionStates.listen((state) {
       print('Connection state: $state');
@@ -84,6 +85,11 @@ class _DevicePageState extends State<DevicePage> {
     if (!mounted) return;
 
     debugPrint('connect() finished');
+
+    // Once after connecting: the lamp starts off. The state is retained, so
+    // this also corrects a controller that still shows an old "on" from
+    // before this screen was closed.
+    await _reportState();
 
     _commandSubscription = device?.commands.listen(_handleCommand);
 
@@ -127,10 +133,23 @@ class _DevicePageState extends State<DevicePage> {
             'relay ${on ? 'on' : 'off'}${error == null ? '' : ' (torch failed)'}';
       });
     }
+    // Report the new state before the ack (see reportState docs), so a
+    // controller that gets the ack already has the state.
+    await _reportState();
     await device.ack(command, error: error);
-    // Report the new state right away instead of waiting up to 5s for the
-    // next telemetry, so the controller's switch updates at once.
-    await _publishTelemetry();
+  }
+
+  /// Reports the device's whole state on `{deviceId}/state` (retained).
+  /// Call it after every change and once after connecting.
+  Future<void> _reportState() async {
+    final device = _device;
+    if (device == null) return;
+    try {
+      final result = await device.reportState(DeviceState({'relay': _lampOn}));
+      debugPrint('state relay=$_lampOn: $result');
+    } on Exception catch (error) {
+      debugPrint('state failed: $error');
+    }
   }
 
   Future<void> _publishTelemetry() async {
@@ -138,21 +157,19 @@ class _DevicePageState extends State<DevicePage> {
     if (device == null) return;
     try {
       final level = await battery.batteryLevel;
-      // publish() completes normally even when telemetry is dropped offline
-      // (OfflinePolicy.drop), so check the state to log what really happened.
-      final online = deviceClient?.connectionState is Connected;
-      // `relay` reports the lamp's real state. The controller shows this,
-      // not the last command it sent: a command sent while this screen was
-      // closed never arrives, and the lamp starts off when it opens again.
-      await device.publish(
+      // Readings only. The relay is state, not a reading: see _reportState.
+      final result = await device.publish(
         BedayaTopics.telemetry,
-        Telemetry({'battery': level, 'relay': _lampOn}),
+        Telemetry({'battery': level}),
       );
-      debugPrint(
-        online
-            ? 'telemetry sent: battery=$level relay=$_lampOn'
-            : 'telemetry dropped (offline): battery=$level relay=$_lampOn',
-      );
+      // publish() says what it did with the message. Telemetry is
+      // OfflinePolicy.drop, so offline it is `dropped`, never `queued`.
+      final what = switch (result) {
+        PublishResult.sent => 'sent',
+        PublishResult.queued => 'queued (offline)',
+        PublishResult.dropped => 'dropped (offline)',
+      };
+      debugPrint('telemetry $what: battery=$level');
     } on Exception catch (error) {
       debugPrint('telemetry failed: $error');
     }
@@ -162,6 +179,7 @@ class _DevicePageState extends State<DevicePage> {
   void dispose() {
     _telemetryTimer?.cancel();
     _commandSubscription?.cancel();
+    _networkReconnector?.cancel();
     if (_lampOn && (Platform.isAndroid || Platform.isIOS)) {
       // Don't leave the torch on after leaving the Device screen.
       TorchLight.disableTorch().catchError((Object _) {});

@@ -34,10 +34,11 @@ dependencies:
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
-  bedaya_mqtt: ^0.2.2
+  bedaya_mqtt: ^0.3.0
   battery_plus: ^7.1.2
   sensors_plus: ^7.1.1
   torch_light: ^2.0.0
+  connectivity_plus: ^7.3.1
 
 dev_dependencies:
   flutter_test:
