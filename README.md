@@ -161,15 +161,12 @@ command, shows the ack and follows the reported state, that a device which
 loses its network (Last Will) shows offline, and that its retained relay
 state is still shown then.
 
-Two things to know when testing `bedaya_mqtt` with `testWidgets`, which runs
-on a fake clock:
-
-- A plain `await client.connect()` never completes. Pump the clock until the
-  future is done (see `run` in the test file), and create the clients inside
-  the test body, not in `setUp`.
-- `client.close()` needs the same pumping (`run(tester, client.close())`).
-  Before `bedaya_mqtt` 0.3.0 it never completed on the fake clock and had to
-  run on the real one with `tester.runAsync`.
+`testWidgets` runs on a fake clock. With `bedaya_mqtt` 0.3.0 the client
+calls (`connect`, `publish`, `reportState`, `close`) are simply awaited, as
+in the package's "Widget tests" section; then the tests pump the clock
+(`settle`) so messages reach the screen. With 0.2.2 a plain `await` never
+completed there, and every call needed a helper that pumped until it was
+done.
 
 The screens build their own client in `initState`; tests give them one that
 talks to the in-memory broker by replacing `createPlaygroundClient`.

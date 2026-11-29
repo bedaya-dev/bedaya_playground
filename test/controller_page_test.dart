@@ -18,8 +18,9 @@ void main() {
   // Stands in for connectivity_plus, which has no implementation in tests.
   late StreamController<void> network;
 
-  // Created inside each test body, not in setUp: the clients must live on
-  // the widget test's fake clock, or pumping it doesn't move them.
+  // Called at the start of each test, because tests set different reconnect
+  // policies. Since 0.3.0 client calls can be awaited directly in
+  // testWidgets (with 0.2.2 they never completed on the fake clock).
   void createPhone({
     ReconnectPolicy? reconnect,
     ReconnectPolicy controllerReconnect = const ReconnectPolicy(),
@@ -47,24 +48,6 @@ void main() {
     phone = phoneClient.asDevice('phone-1');
   }
 
-  // Widget tests run on a fake clock, and the client's work only moves
-  // forward when that clock is pumped: a plain `await client.connect()` in
-  // a testWidgets body never completes. So every client call goes through
-  // `run`, which pumps until it's done.
-  Future<T> run<T>(WidgetTester tester, Future<T> future) async {
-    var done = false;
-    late T result;
-    future.then((value) {
-      result = value;
-      done = true;
-    });
-    for (var i = 0; i < 50 && !done; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(done, isTrue, reason: 'client call did not complete');
-    return result;
-  }
-
   /// Lets messages travel through the in-memory broker and the UI rebuild.
   Future<void> settle(WidgetTester tester) async {
     for (var i = 0; i < 10; i++) {
@@ -81,21 +64,18 @@ void main() {
   /// timers are left running when the test ends.
   Future<void> closeAll(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox());
-    // Since 0.3.0 close() completes on the fake clock, so it goes through
-    // `run` like every other client call (before, it needed tester.runAsync).
-    await run(tester, phoneClient.close());
+    // Awaited directly: since 0.3.0 close() completes on the fake clock
+    // (with 0.2.2 it needed tester.runAsync).
+    await phoneClient.close();
     await settle(tester);
   }
 
   testWidgets('lists an online device with its battery', (tester) async {
     createPhone();
-    await run(tester, phoneClient.connect());
+    await phoneClient.connect();
     await openController(tester);
 
-    await run(
-      tester,
-      phone.publish(BedayaTopics.telemetry, Telemetry({'battery': 80})),
-    );
+    await phone.publish(BedayaTopics.telemetry, Telemetry({'battery': 80}));
     await settle(tester);
 
     expect(find.text('Connected'), findsOneWidget);
@@ -110,14 +90,14 @@ void main() {
   ) async {
     createPhone();
     final received = <Command>[];
-    await run(tester, phoneClient.connect());
+    await phoneClient.connect();
     // Like the real Device: report the new state, then ack.
     phone.commands.listen((command) async {
       received.add(command);
       await phone.reportState(DeviceState({'relay': command.params['on']}));
       await phone.ack(command);
     });
-    await run(tester, phone.reportState(DeviceState({'relay': false})));
+    await phone.reportState(DeviceState({'relay': false}));
     await openController(tester);
     expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
 
@@ -136,8 +116,8 @@ void main() {
     tester,
   ) async {
     createPhone();
-    await run(tester, phoneClient.connect());
-    await run(tester, phone.reportState(DeviceState({'relay': false})));
+    await phoneClient.connect();
+    await phone.reportState(DeviceState({'relay': false}));
     await openController(tester);
     Switch relaySwitch() => tester.widget<Switch>(find.byType(Switch));
     expect(relaySwitch().onChanged, isNotNull);
@@ -166,7 +146,7 @@ void main() {
         jitter: 0,
       ),
     );
-    await run(tester, phoneClient.connect());
+    await phoneClient.connect();
     await openController(tester);
     expect(find.text('Connected'), findsOneWidget);
 
@@ -189,15 +169,16 @@ void main() {
   testWidgets('retries soon when the network event came too early', (
     tester,
   ) async {
-    // As seen on the phone: the event comes before DNS works, so the first
-    // attempt fails, and the client alone would wait 30 s again.
+    // As seen on the phone: network events come in a burst (mobile data,
+    // then Wi-Fi), the first attempt fails, and the client alone would wait
+    // 30 s again.
     createPhone(
       controllerReconnect: const ReconnectPolicy(
         initialDelay: Duration(seconds: 30),
         jitter: 0,
       ),
     );
-    await run(tester, phoneClient.connect());
+    await phoneClient.connect();
     await openController(tester);
 
     broker.stop();
@@ -225,7 +206,7 @@ void main() {
         jitter: 0,
       ),
     );
-    await run(tester, phoneClient.connect());
+    await phoneClient.connect();
     await openController(tester);
 
     // Step by step, like a real phone (AppLifecycleListener rejects jumps).
@@ -259,8 +240,8 @@ void main() {
 
   testWidgets('forgets an offline device', (tester) async {
     createPhone(reconnect: ReconnectPolicy.never());
-    await run(tester, phoneClient.connect());
-    await run(tester, phone.reportState(DeviceState({'relay': false})));
+    await phoneClient.connect();
+    await phone.reportState(DeviceState({'relay': false}));
     await openController(tester);
     // Online: nothing to forget.
     expect(find.byIcon(Icons.delete_outline), findsNothing);
@@ -287,8 +268,8 @@ void main() {
     // opens afterwards still learns the last known state (it's retained),
     // with no telemetry at all.
     createPhone(reconnect: ReconnectPolicy.never());
-    await run(tester, phoneClient.connect());
-    await run(tester, phone.reportState(DeviceState({'relay': true})));
+    await phoneClient.connect();
+    await phone.reportState(DeviceState({'relay': true}));
     phoneTransport.drop();
     await settle(tester);
 
@@ -306,7 +287,7 @@ void main() {
     // After drop() the client reconnects (about 1s later) and publishes
     // `online` again, so keep it down to see the Last Will's `offline`.
     createPhone(reconnect: ReconnectPolicy.never());
-    await run(tester, phoneClient.connect());
+    await phoneClient.connect();
     await openController(tester);
     expect(find.textContaining('online'), findsOneWidget);
 

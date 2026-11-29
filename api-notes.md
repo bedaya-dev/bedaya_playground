@@ -14,14 +14,15 @@ below. Groups 1–4 are released in 0.3.0; group 5 was found after it.
 
 | Item | Result |
 |---|---|
-| `close()` on the fake clock (group 1) | ✓ Fixed. The tests close clients with the same pump helper as other calls; `tester.runAsync` removed. 6 tests pass, repeatedly. |
+| `close()` on the fake clock (group 1) | ✓ Fixed. `tester.runAsync` removed; the tests now `await client.close()` directly (and every other client call too, see the group 2 row). 10 tests pass, repeatedly. |
 | Device state (group 4) | ✓ The Device reports `{"relay": …}` after connecting and before each ack (phone, real broker). The Controller's switch follows `DeviceInfo.state`, also for an offline device (test). |
 | `PublishResult` (group 4) | ✓ Phone with Wi-Fi off: telemetry logs `dropped (offline)` from the result, no `connectionState` check. |
 | `DeviceInfo.lastTelemetry` (group 3) | ✓ The Controller's own telemetry subscription is gone; battery comes from the registry. |
 | `ConnectionException` message (group 3) | ✓ Seen on the phone: `Broker at broker.hivemq.com:1883 did not answer CONNECT within 5s`. |
 | `forgetDevice` (group 3) | ✓ The Controller has a bin icon on offline devices; after it the device leaves the list through `changes` (test, `MemoryBroker`). On `broker.hivemq.com` (script, same call): completed in about 0.2 s, a listening registry dropped the id at once, nothing retained was left for it, and the same id came back when a device connected with it again. From the app's bin icon on the phone: state then status cleared in about 0.2 s, the list updated through `changes`, other devices untouched. |
 | `reconnectNow` (group 3) | ✓ in a test: with a 30 s retry delay, the Controller reconnects at once after a "network back" event (`connectivity_plus` is replaced in tests). On the phone it starts the attempt at once, but that attempt can fail while the network is still changing (tested over USB adb: connected 4.6 s after the network was back thanks to the app's 2 s retry, instead of about 32 s). Also called on `AppLifecycleState.resumed` (see the background entry in group 5): on the phone, back in the foreground after Android had cut the network, it connected in 3.9 s instead of about 28 s. See [the group 5 entry](#reconnectnow-from-a-network-event-is-often-too-early-then-the-client-waits-maxdelay-again). |
-| `Telemetry.flag/text`, the docs in group 2 | Not used in the app yet. |
+| The docs in group 2 | ✓ All five are in the 0.3.0 README: "Using in Flutter" (platform setup, a screen with a client, widget tests), "Shutting down", the `retryFirstConnect` table in "Reconnect" (with `close()` in the Errors table), the `connectionState` getter, `PublishResult.dropped`, and "The broker remembers every device id" with `lastSeen == null`. Checked the widget test claims with a throwaway test: a plain `await` of `connect`, `publish`, `send` and `close` now completes in `testWidgets`, also for a client created in `setUp` (in 0.2.2 neither did). The app's tests now use plain `await` everywhere; the pump-until-done helper is gone. Small gap: "All devices at once" lists the topics the registry listens to as status, telemetry and command ack, without `state` (the `DeviceRegistry` doc comment includes it). |
+| `Telemetry.flag/text` | Not used in the app yet. |
 
 ### 1. Fix first: the bug
 
@@ -97,7 +98,7 @@ and with `MemoryBroker`. No surprises in:
 - Type: undocumented
 - Where: README "Using in Flutter" / BedayaClient.reconnectNow (0.3.0)
 - What happened: on the phone (Android, MIUI), opening the system Settings put the app in the background. About half a minute later the connection dropped (`connection lost`), and every attempt failed with `Failed host lookup: 'broker.hivemq.com'`, although the Wi-Fi was connected and validated. `dumpsys netpolicy` showed the app's uid with `blocked=APP_BACKGROUND`: Android cuts the network of apps in the background. No `connectivity_plus` event came (the phone's network didn't change), so `reconnectNow()` was never called. When the app came back to the foreground, the client didn't try at once: it waited for its next scheduled attempt (10 s here, up to `maxDelay`, 30 s). This first looked like a bug in the network handling; it took `dumpsys` to find the cause.
-- Suggestion: in "Using in Flutter", say that on Android a background app can lose the network even while the phone is online (and the Last Will then marks the device offline), that no network event comes when it is foregrounded again, and show calling `reconnectNow()` from `AppLifecycleListener(onResume: ...)`. Maybe mention it in the `reconnectNow` doc comment next to the `connectivity_plus` example.
+- Suggestion: in "Using in Flutter", say that on Android a background app can lose the network even while the phone is online (and the Last Will then marks the device offline), that no network event comes when it is foregrounded again, and show calling `reconnectNow()` from `AppLifecycleListener(onResume: ...)`. Maybe mention it in the `reconnectNow` doc comment next to the `connectivity_plus` example. "Shutting down" suggests `disconnect()` while the app is in the background; say there that on Android the network may go anyway, so reconnecting on resume matters either way.
 
 ### `reconnectNow()` from a network event is often too early; then the client waits `maxDelay` again
 - Type: missing
