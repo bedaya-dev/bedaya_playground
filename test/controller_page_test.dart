@@ -215,29 +215,30 @@ void main() {
     await closeAll(tester);
   });
 
-  testWidgets('retries soon when the network event came too early', (
+  testWidgets('after a failed reconnectNow the next try comes soon', (
     tester,
   ) async {
     // As seen on the phone: network events come in a burst (mobile data,
-    // then Wi-Fi), the first attempt fails, and the client alone would wait
-    // 30 s again.
-    createPhone(
-      controllerReconnect: const ReconnectPolicy(
-        initialDelay: Duration(seconds: 30),
-        jitter: 0,
-      ),
-    );
+    // then Wi-Fi), and the attempt started by the first one fails. Since
+    // bedaya_mqtt 0.3.1 the backoff then starts over (initialDelay, 1 s)
+    // instead of staying at maxDelay (30 s); with 0.3.0 the app needed its
+    // own retries for this.
+    createPhone(controllerReconnect: const ReconnectPolicy(jitter: 0));
     await phoneClient.connect();
     await openController(tester);
 
     broker.stop();
-    await settle(tester);
-    network.add(null); // too early: the broker is still unreachable
-    await settle(tester);
+    // A minute of failed attempts: the wait between them reaches 30 s.
+    for (var i = 0; i < 60; i++) {
+      await settle(tester);
+    }
     expect(find.textContaining('Reconnecting'), findsOneWidget);
 
-    broker.start(); // the network really works now, ~1 s after the event
-    // The retry 2 s after the event connects (the client alone: 30 s).
+    network.add(null); // too early: the broker is still unreachable
+    await tester.pump(const Duration(milliseconds: 100));
+    broker.start(); // the network really works now
+
+    // The next attempt comes after about 1 s, not 30 s.
     await settle(tester);
     await settle(tester);
     expect(find.text('Connected'), findsOneWidget);

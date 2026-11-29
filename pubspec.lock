@@ -37,10 +37,10 @@ packages:
     dependency: "direct main"
     description:
       name: bedaya_mqtt
-      sha256: "1238ea66a9ea9440f263cbbedb00d3c9ea4c25bf55c79fd9fbe6063089a7cdee"
+      sha256: "5514ed3f83efa6366e3db4eccd09888c90f1fe5d9baa4a5c983c27ca2fc73b2b"
       url: "https://pub.dev"
     source: hosted
-    version: "0.3.0"
+    version: "0.3.1"
   boolean_selector:
     dependency: transitive
     description:

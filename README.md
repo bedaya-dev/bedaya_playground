@@ -31,6 +31,9 @@ When the app opens, pick a role.
   torch on or off, and shows a big lamp on screen on every platform. It
   reports the new state, then acks. Every command gets an ack, also a
   failed one (for example the torch is busy, or the command is unknown).
+- When the screen closes, it turns the lamp off, reports `{"relay": false}`
+  and waits for the broker (up to 2 s), then closes the client. Otherwise
+  the broker would keep `{"relay": true}` next to `{"online": false}`.
 - Also shows the battery and the accelerometer on screen.
 
 **Controller** (`client.devices`, `client.device(id)`)
@@ -108,11 +111,11 @@ console through `ClientConfig.logger`.
 
 When the network comes back (from `connectivity_plus`), both screens call
 `client.reconnectNow()`, so they don't wait for the next retry, which can
-be up to 30 seconds away after a few failed attempts. The network often
-changes more than once at first (mobile data, then Wi-Fi), and the first
-attempt can fail, so they also try again
-after 2, 5 and 10 seconds until connected (`NetworkReconnector` in
-`lib/mqtt_config.dart`).
+be up to 30 seconds away after a few failed attempts (`NetworkReconnector`
+in `lib/mqtt_config.dart`). The network often changes more than once at
+first (mobile data, then Wi-Fi), and the first attempt can fail; since
+`bedaya_mqtt` 0.3.1 the client then retries after about a second, so one
+call is enough.
 
 On Android, an app in the background loses its network after a few seconds
 even while the phone is online, so the connection drops (and the Device
@@ -151,10 +154,11 @@ battery, `battery_plus` reports `0`.
 
 | File | What's in it |
 |---|---|
-| [`lib/main.dart`](lib/main.dart) | App entry and the **Device** screen. |
+| [`lib/main.dart`](lib/main.dart) | App entry. |
+| [`lib/device_page.dart`](lib/device_page.dart) | The **Device** screen. |
 | [`lib/role_page.dart`](lib/role_page.dart) | First screen: pick Device or Controller. |
 | [`lib/controller_page.dart`](lib/controller_page.dart) | The **Controller** screen. |
-| [`lib/mqtt_config.dart`](lib/mqtt_config.dart) | Broker settings, and `createPlaygroundClient`, which tests replace. |
+| [`lib/mqtt_config.dart`](lib/mqtt_config.dart) | Broker settings; `createPlaygroundClient` and `networkBack`, which tests replace; `NetworkReconnector`. |
 | [`test/controller_page_test.dart`](test/controller_page_test.dart) | Controller tests against the in-memory broker. |
 | [`api-notes.md`](api-notes.md) | What was missing, unclear or broken in `bedaya_mqtt` while building this app, for its next version. |
 

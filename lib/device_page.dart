@@ -197,16 +197,50 @@ class _DevicePageState extends State<DevicePage> {
   @override
   void dispose() {
     _telemetryTimer?.cancel();
-    _commandSubscription?.cancel();
+    _commandSubscription?.cancel(); // no new commands while shutting down
     _networkReconnector?.cancel();
-    if (_lampOn && (Platform.isAndroid || Platform.isIOS)) {
-      // Don't leave the torch on after leaving the Device screen.
-      TorchLight.disableTorch().catchError((Object _) {});
-    }
     _accelerometerSubscription?.cancel();
     normalNumberSubscription?.cancel();
-    deviceClient?.close();
+    // dispose can't wait, so the steps that must happen in order run in a
+    // helper that isn't awaited (README "Using in Flutter → A device
+    // screen").
+    unawaited(_shutDown());
     super.dispose();
+  }
+
+  /// Turns the lamp off, tells the broker, then closes the client.
+  ///
+  /// Without the report, the broker would keep the last state (maybe
+  /// `{"relay": true}`) next to `{"online": false}`, and a controller would
+  /// show an offline device whose lamp looks on. `close()` doesn't send it
+  /// for us: it doesn't wait for messages on their way.
+  Future<void> _shutDown() async {
+    final device = _device;
+    final client = deviceClient;
+    if (_lampOn && (Platform.isAndroid || Platform.isIOS)) {
+      // Don't leave the torch on after leaving the Device screen.
+      try {
+        await TorchLight.disableTorch();
+      } on Exception catch (_) {}
+    }
+    _lampOn = false; // no setState: the screen is gone
+    // Only while connected: offline it would only be queued, and close()
+    // drops the queue (README "Shutting down").
+    if (device != null && client?.connectionState is Connected) {
+      try {
+        // Wait for the broker, but not forever on a dead link.
+        final result = await device
+            .reportState(DeviceState({'relay': false}))
+            .timeout(const Duration(seconds: 2));
+        debugPrint('shutdown: state relay=false: $result');
+      } on TimeoutException {
+        // The broker keeps the old state; `online: false` says it's old.
+        debugPrint('shutdown: state not confirmed in 2 s');
+      } on Exception catch (error) {
+        debugPrint('shutdown: state failed: $error');
+      }
+    }
+    await client?.close();
   }
 
   void _incrementCounter() {

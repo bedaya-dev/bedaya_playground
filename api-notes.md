@@ -4,26 +4,25 @@ What was missing, confusing, undocumented or broken while using the
 package in a real Flutter app. Each entry becomes an issue or a change for
 the next version. Newest at the top. Format: see `CLAUDE.md`.
 
-## Plan for 0.3.1
+## Plan for the next version
 
-4 open findings (2 undocumented, 1 confusing, 1 missing) and one small
-docs fix, all found while moving the app to 0.3.0. Only the first is a
-code change; the rest is docs, mostly in "Using in Flutter".
+No open findings. Everything found so far is fixed (0.3.0 and 0.3.1) and
+checked in the app. New entries go under `## Findings` and into a plan
+here.
 
-### 1. Code change
+## Done in 0.3.1
 
-| Item | Type | Change |
+4 findings and one small docs fix, all found while moving the app to
+0.3.0. Each was checked in the app on 0.3.1; their entries below say
+`Status: fixed in 0.3.1`.
+
+| Finding | Fixed by | Checked in the app |
 |---|---|---|
-| [`reconnectNow()` from a network event is often too early](#reconnectnow-from-a-network-event-is-often-too-early-then-the-client-waits-maxdelay-again) | missing | When an attempt started by `reconnectNow()` fails, schedule the next one after `initialDelay` (or restart the backoff), not `maxDelay`. In the docs, warn that network events come in a burst (mobile data, then Wi-Fi) and the first attempt may fail. |
-
-### 2. Docs only
-
-| Item | Type | What to write |
-|---|---|---|
-| [What happens when Android blocks a background app's network](#what-happens-when-android-blocks-a-background-apps-network-is-not-documented) | undocumented | "Using in Flutter": a background app loses the network while the phone is online; no network event comes when it is foregrounded; call `reconnectNow()` from `AppLifecycleListener(onResume: ...)`. A line in "Shutting down", which suggests `disconnect()` in the background. |
-| [The Offline queue table says commands "fail"](#the-offline-queue-table-says-commands-fail-but-send-waits-for-the-connection) | confusing | In the table, say that `send()` waits for the connection within its timeout. In "Using in Flutter", suggest disabling command buttons while not `Connected`. Maybe log the wait at `info`. |
-| [What a device should report when it shuts down](#what-a-device-should-report-when-it-shuts-down-is-not-documented) | undocumented | In "Device state" and "Shutting down": report the final state before `close()`; whether `close()` sends pending QoS 1 messages first; how to do it from `dispose`. |
-| Small fix in "All devices at once" | (no entry) | The list of topics the registry listens to says status, telemetry and command ack; add `state` (the `DeviceRegistry` doc comment already has it). |
+| [`reconnectNow()` from a network event is often too early](#reconnectnow-from-a-network-event-is-often-too-early-then-the-client-waits-maxdelay-again) (missing) | Code: after a failed `reconnectNow()` attempt the backoff starts over at `initialDelay`; docs in its doc comment | A widget test sends the network event while the broker is down, after the wait reached 30 s: connected about 1 s later on 0.3.1; the same test fails on 0.3.0. The app's own 2/5/10 s retries were removed. Phone over USB adb: connected 0.7 s after the network was back. |
+| [What happens when Android blocks a background app's network](#what-happens-when-android-blocks-a-background-apps-network-is-not-documented) (undocumented) | README "Using in Flutter → Background apps lose the network"; a line in "Shutting down" | The README shows `AppLifecycleListener(onResume: client.reconnectNow)` next to `connectivity_plus`, which is what `NetworkReconnector` does. Phone: back in the foreground, connected 0.2 s after `app resumed`. |
+| [The Offline queue table says commands "fail"](#the-offline-queue-table-says-commands-fail-but-send-waits-for-the-connection) (confusing) | The table's `fail` row; "Using in Flutter → Command buttons"; the wait traced at `info` | The Controller's switch is already disabled while not `Connected`, as the README suggests. Script: `[info] offline: .../command waits up to 0:00:09.98 for the connection` (it was `[debug]`). |
+| [What a device should report when it shuts down](#what-a-device-should-report-when-it-shuts-down-is-not-documented) (undocumented) | "Device state", "Shutting down", "Using in Flutter → A device screen" | The Device screen's `dispose` starts `_shutDown()`: lamp off, `reportState({'relay': false})` awaited (2 s timeout), then `close()`. Phone: relay on, then Back: the broker kept `{"relay":false}` and `{"online":false}` (before: `{"relay":true}`). |
+| Small fix in "All devices at once" (no entry) | The registry's topic list includes `state` | Read. |
 
 ## Done in 0.3.0
 
@@ -82,14 +81,14 @@ and with `MemoryBroker`. No surprises in:
 
 ### What happens when Android blocks a background app's network is not documented
 - Type: undocumented
-- Status: open, planned for 0.3.1.
+- Status: fixed in 0.3.1, checked in the app. README "Using in Flutter → Background apps lose the network" explains it and shows `AppLifecycleListener(onResume: client.reconnectNow)` next to `connectivity_plus`, which is what the app's `NetworkReconnector` does; "Shutting down" now says the network may go anyway. On the phone: back in the foreground, connected 0.2 s after `app resumed`.
 - Where: README "Using in Flutter" / BedayaClient.reconnectNow (0.3.0)
 - What happened: on the phone (Android, MIUI), opening the system Settings put the app in the background. About half a minute later the connection dropped (`connection lost`), and every attempt failed with `Failed host lookup: 'broker.hivemq.com'`, although the Wi-Fi was connected and validated. `dumpsys netpolicy` showed the app's uid with `blocked=APP_BACKGROUND`: Android cuts the network of apps in the background. No `connectivity_plus` event came (the phone's network didn't change), so `reconnectNow()` was never called. When the app came back to the foreground, the client didn't try at once: it waited for its next scheduled attempt (10 s here, up to `maxDelay`, 30 s). This first looked like a bug in the network handling; it took `dumpsys` to find the cause.
 - Suggestion: in "Using in Flutter", say that on Android a background app can lose the network even while the phone is online (and the Last Will then marks the device offline), that no network event comes when it is foregrounded again, and show calling `reconnectNow()` from `AppLifecycleListener(onResume: ...)`. Maybe mention it in the `reconnectNow` doc comment next to the `connectivity_plus` example. "Shutting down" suggests `disconnect()` while the app is in the background; say there that on Android the network may go anyway, so reconnecting on resume matters either way.
 
 ### `reconnectNow()` from a network event is often too early; then the client waits `maxDelay` again
 - Type: missing
-- Status: open, planned for 0.3.1.
+- Status: fixed in 0.3.1, checked in the app. A widget test sends the network event while the broker is still down, after the wait had reached 30 s: with 0.3.1 the client connects about 1 s later; the same test fails on 0.3.0. The app's own 2/5/10 s retries were removed. On the phone (USB adb, no app retries): connected 0.7 s after the network was back, and 0.2 s after coming back to the foreground.
 - Where: BedayaClient.reconnectNow / ReconnectPolicy (0.3.0)
 - What happened: following the `reconnectNow` doc comment, the app calls it from `connectivity_plus`'s `onConnectivityChanged`. Tested on the phone over USB adb, with the app in the foreground the whole time: Wi-Fi and mobile data off for 75 s (the wait had reached 30 s), then both on. Mobile data came up first and sent an event; `reconnectNow()` started an attempt at once (`-> true`). The Wi-Fi then came up and sent a second event, and the attempt failed with `Network is unreachable` while the phone switched networks. The client then scheduled the next attempt `in 0:00:30`. With only the client's own retries, the app would have stayed offline about 32 s after the network was back; the app's own retry 2 s after the second event connected it after 4.6 s. So one early attempt per event is not enough: the network often changes more than once in the first seconds, and a failed `reconnectNow()` attempt puts the client back on `maxDelay`.
 - Earlier tests showed `Failed host lookup` for minutes after the network came back, but there the app was in the background (Wi-Fi toggled from Settings), and Android blocks the network of background apps (`blocked=APP_BACKGROUND` in `dumpsys netpolicy`). That case is not this finding.
@@ -97,14 +96,14 @@ and with `MemoryBroker`. No surprises in:
 
 ### The Offline queue table says commands "fail", but send() waits for the connection
 - Type: confusing
-- Status: open, planned for 0.3.1.
+- Status: fixed in 0.3.1, checked in the app. The table's `fail` row now says `device.send()` waits for the connection within its timeout; "Using in Flutter → Command buttons" suggests disabling them while not `Connected` (the Controller's switch already does). The wait is now traced at `info` (script: `[info] offline: .../command waits up to 0:00:09.98 for the connection`; it was `[debug]` in 0.3.0).
 - Where: README "Offline queue" table / Device.send (0.3.0)
 - What happened: the public broker was slow to answer CONNECT, and the Controller was still reconnecting when the relay switch was tapped. The first command seemed to hang for many seconds; it went out only once the client connected (the device then answered in about 160 ms). A script confirmed it: `send()` while `Reconnecting` logs `offline: .../command waits up to 0:00:09.98 for the connection` and throws `CommandTimeoutException` after 10 s if the connection doesn't come. That is what the `send()` doc comment and the sentence under the table say, but the table itself lists `command` under `fail` ("`publish` throws `ConnectionException`"), so a reader of the table expects `send()` to fail at once while offline. Nothing tells the app that the command is waiting for the connection, not for the device.
 - Suggestion: in the table's `fail` row, add that `send()` doesn't throw at once but waits for the connection within its timeout. In "Using in Flutter", suggest disabling command buttons (or showing "waiting for connection") while `connectionState` isn't `Connected`. Maybe log the wait at `info` rather than `debug`, since it explains a delay the user can see.
 
 ### What a device should report when it shuts down is not documented
 - Type: undocumented
-- Status: open, planned for 0.3.1.
+- Status: fixed in 0.3.1, checked in the app. "Device state", "Shutting down" and "Using in Flutter → A device screen" now say it: report the final state and await it, then `close()`; `close()` doesn't wait for messages on their way or send the queue; from `dispose`, start a helper without awaiting it. The Device screen does that now (`_shutDown`, with a 2 s timeout). On the phone: relay on, then Back: `shutdown: state relay=false: PublishResult.sent` about 90 ms before `disconnecting`, and the broker kept `{"relay":false}` and `{"online":false}` (before: `{"relay":true}`).
 - Where: DeviceEndpoint.reportState / BedayaClient.close (0.3.0)
 - What happened: with 0.3.0 the Device screen reports `{"relay": ...}` after connecting and after every command (tested on the phone: the state arrives before the ack, and is retained). Then the screen was closed with the lamp on. Its `dispose` turns the torch off and calls `close()`, but the broker kept `{"relay":true}` while the status went `{"online":false}`, so a controller sees an offline device whose relay is "on" although it is off. The README says to check `online` to know whether the state is current, which covers a device that lost its network. It doesn't say what a device that shuts down on purpose and changes its state while doing so (torch off, relay released) should do: report the new state before `close()`? And does `close()` wait for a `reportState` (or any publish) that is still in flight, or can it cut it off? In Flutter this matters more, because `dispose` can't await, so the app can only start `reportState` and then `close()` without waiting.
 - Suggestion: in "Device state" and "Shutting down", say what a device should report before it closes on purpose, and whether `close()` sends pending QoS 1 messages first. If it doesn't, document the order (`await me.reportState(...)` then `await client.close()`) and how to do it from a widget's `dispose` (for example from a `close` helper that is not awaited by `dispose` itself).

@@ -25,10 +25,10 @@ BedayaClient Function() createPlaygroundClient = () =>
 Stream<void> Function() networkBack = () => Connectivity().onConnectivityChanged
     .where((results) => !results.contains(ConnectivityResult.none));
 
-/// Retries the connection when the network comes back, or when the app
-/// comes back to the foreground, instead of waiting for the next attempt
-/// (up to `ReconnectPolicy.maxDelay`, 30 s by default). Call [cancel] in
-/// `dispose`.
+/// Tries to reconnect right away when the network comes back, or when the
+/// app comes back to the foreground, instead of waiting for the next
+/// attempt (up to `ReconnectPolicy.maxDelay`, 30 s by default). Call
+/// [cancel] in `dispose`.
 ///
 /// The foreground case: Android cuts the network of apps in the
 /// background (`blocked=APP_BACKGROUND` in `dumpsys netpolicy`), even
@@ -36,62 +36,35 @@ Stream<void> Function() networkBack = () => Connectivity().onConnectivityChanged
 /// is opened again the phone's network didn't change, so no network event
 /// comes.
 ///
-/// Network events come in a burst (mobile data, then Wi-Fi), so the
-/// attempt started by the first one often fails (`Network is unreachable`)
-/// and the client would wait 30 s again. So it tries at once and then again
-/// after each of [retryDelays], until the client is connected.
+/// One call per event is enough since bedaya_mqtt 0.3.1: if the attempt
+/// fails (network events come in a burst, mobile data then Wi-Fi), the
+/// backoff starts over at `initialDelay`. With 0.3.0 it went back to
+/// `maxDelay`, and this class had its own retries after 2, 5 and 10 s.
 class NetworkReconnector {
   NetworkReconnector(this._client) {
     _subscription = networkBack().listen(
-      (_) => _start('network is back'),
+      (_) => _reconnect('network is back'),
       // The plugin can fail (no NetworkManager on a Linux box, for
       // example); the normal retries still work without it.
       onError: (Object error) => debugPrint('network watch failed: $error'),
     );
-    _lifecycle = AppLifecycleListener(onResume: () => _start('app resumed'));
+    _lifecycle = AppLifecycleListener(
+      onResume: () => _reconnect('app resumed'),
+    );
   }
-
-  /// When to try again after an event, counted from the event.
-  static const retryDelays = <Duration>[
-    Duration(seconds: 2),
-    Duration(seconds: 5),
-    Duration(seconds: 10),
-  ];
 
   final BedayaClient _client;
   late final StreamSubscription<void> _subscription;
   late final AppLifecycleListener _lifecycle;
-  final List<Timer> _timers = [];
 
-  void _start(String why) {
-    // A new event starts the sequence again.
-    _cancelTimers();
-    _try(why);
-    for (final delay in retryDelays) {
-      _timers.add(Timer(delay, () => _try('retry after ${delay.inSeconds}s')));
-    }
-  }
-
-  void _try(String why) {
-    if (_client.connectionState is Connected) {
-      _cancelTimers();
-      return;
-    }
+  void _reconnect(String why) {
     // Only acts while Reconnecting and waiting; returns false otherwise
-    // (already connecting, or closed). See its docs.
+    // (connected, already connecting, or closed). See its docs.
     final started = _client.reconnectNow();
     debugPrint('$why: reconnectNow() -> $started');
   }
 
-  void _cancelTimers() {
-    for (final timer in _timers) {
-      timer.cancel();
-    }
-    _timers.clear();
-  }
-
   void cancel() {
-    _cancelTimers();
     _subscription.cancel();
     _lifecycle.dispose();
   }
