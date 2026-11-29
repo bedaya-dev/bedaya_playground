@@ -14,9 +14,16 @@ When the app opens, pick a role.
 
 **Device** (`client.asDevice(id)`)
 - Connects as `phone-123` on Android and `laptop-123` everywhere else.
-- Every 5 seconds publishes telemetry: `{"battery": 87}`, and logs whether
-  it was sent or dropped (offline), from the `PublishResult` that
-  `publish` returns.
+- Every 5 seconds publishes telemetry, a flat object:
+
+  ```json
+  {"battery": 87, "charging": false, "batteryState": "discharging",
+   "accelX": -0.06, "accelY": 0.09, "accelZ": 9.71}
+  ```
+
+  The accelerometer only on phones (`sensors_plus`), and the battery state
+  only where it can be read. It logs whether the telemetry was sent or
+  dropped (offline), from the `PublishResult` that `publish` returns.
 - Reports its state, `{"relay": false}`, with `reportState`: once after
   connecting and after every change. The state is retained, so a
   controller learns it even when it starts later.
@@ -30,7 +37,10 @@ When the app opens, pick a role.
 - Lists every device under the topic prefix (by id), with online /
   offline and when it was last seen.
 - Shows each device's battery from its latest telemetry
-  (`DeviceInfo.lastTelemetry`).
+  (`DeviceInfo.lastTelemetry`), with a charging icon (`flag('charging')`),
+  and a line with the battery state (`text('batteryState')`) and the
+  accelerometer (`number('accelX')`…). A reading that is missing or has the
+  wrong type is left out.
 - Has a relay switch per device. It sends `Command.relay(on:)` and shows the
   result: the ack, the device's error, or the timeout (10 s) when the device
   doesn't answer. The switch is disabled while the controller itself isn't

@@ -158,9 +158,28 @@ class _DevicePageState extends State<DevicePage> {
     try {
       final level = await battery.batteryLevel;
       // Readings only. The relay is state, not a reading: see _reportState.
+      // A flat object of numbers, booleans and strings, so the controller
+      // reads each with number(), flag() or text().
+      final readings = <String, Object?>{'battery': level};
+      try {
+        final batteryState = await battery.batteryState;
+        readings['charging'] = batteryState == BatteryState.charging; // bool
+        readings['batteryState'] = batteryState.name; // e.g. "discharging"
+      } on Exception catch (error) {
+        // Left out where it can't be read, like the accelerometer below.
+        debugPrint('battery state not available: $error');
+      }
+      // Only where sensors_plus works (see the plugins table); elsewhere it
+      // reads 0, 0, 0, which would look like a real value.
+      if (_accelerometerAvailable && (Platform.isAndroid || Platform.isIOS)) {
+        double round(double v) => (v * 100).roundToDouble() / 100;
+        readings['accelX'] = round(_accelerometerValues[0]);
+        readings['accelY'] = round(_accelerometerValues[1]);
+        readings['accelZ'] = round(_accelerometerValues[2]);
+      }
       final result = await device.publish(
         BedayaTopics.telemetry,
-        Telemetry({'battery': level}),
+        Telemetry(readings),
       );
       // publish() says what it did with the message. Telemetry is
       // OfflinePolicy.drop, so offline it is `dropped`, never `queued`.
@@ -169,7 +188,7 @@ class _DevicePageState extends State<DevicePage> {
         PublishResult.queued => 'queued (offline)',
         PublishResult.dropped => 'dropped (offline)',
       };
-      debugPrint('telemetry $what: battery=$level');
+      debugPrint('telemetry $what: $readings');
     } on Exception catch (error) {
       debugPrint('telemetry failed: $error');
     }

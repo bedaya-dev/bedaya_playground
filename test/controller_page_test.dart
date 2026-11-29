@@ -85,6 +85,55 @@ void main() {
     await closeAll(tester);
   });
 
+  testWidgets('shows charging, battery state and accelerometer', (
+    tester,
+  ) async {
+    createPhone();
+    await phoneClient.connect();
+    await openController(tester);
+
+    await phone.publish(
+      BedayaTopics.telemetry,
+      Telemetry({
+        'battery': 64,
+        'charging': true,
+        'batteryState': 'charging',
+        'accelX': 0.12,
+        'accelY': 9.81,
+        'accelZ': -0.3,
+      }),
+    );
+    await settle(tester);
+
+    expect(find.text('64%'), findsOneWidget);
+    expect(find.byIcon(Icons.battery_charging_full), findsOneWidget);
+    expect(
+      find.textContaining('battery charging · accel 0.1, 9.8, -0.3'),
+      findsOneWidget,
+    );
+    await closeAll(tester);
+  });
+
+  testWidgets('ignores readings of the wrong type', (tester) async {
+    // A firmware that sends 1 for true, or a number for a string: flag()
+    // and text() give null, so the screen shows nothing for them.
+    createPhone();
+    await phoneClient.connect();
+    await openController(tester);
+
+    await phone.publish(
+      BedayaTopics.telemetry,
+      Telemetry({'battery': 50, 'charging': 1, 'batteryState': 3}),
+    );
+    await settle(tester);
+
+    expect(find.text('50%'), findsOneWidget);
+    expect(find.byIcon(Icons.battery_std), findsOneWidget);
+    expect(find.byIcon(Icons.battery_charging_full), findsNothing);
+    expect(find.textContaining('battery '), findsNothing);
+    await closeAll(tester);
+  });
+
   testWidgets('relay switch sends the command and shows the ack', (
     tester,
   ) async {

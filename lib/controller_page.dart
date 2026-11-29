@@ -121,10 +121,13 @@ class _ControllerPageState extends State<ControllerPage> {
           subtitle: Text(
             [
               '${device.online ? 'online' : 'offline'} · ${_lastSeenLabel(device)}',
+              ?_readingsLine(device),
               ?_relayResult[device.id],
             ].join('\n'),
           ),
-          isThreeLine: _relayResult.containsKey(device.id),
+          isThreeLine:
+              _readingsLine(device) != null ||
+              _relayResult.containsKey(device.id),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -236,16 +239,42 @@ class _ControllerPageState extends State<ControllerPage> {
   /// The battery from the device's latest telemetry, or nothing if none
   /// arrived yet (telemetry isn't retained) or it has no `battery` reading.
   Widget? _batteryLabel(String deviceId) {
-    final battery = _devices[deviceId]?.lastTelemetry?.number('battery');
+    final telemetry = _devices[deviceId]?.lastTelemetry;
+    final battery = telemetry?.number('battery');
     if (battery == null) return null;
+    // flag() gives a bool, or null if the device doesn't send `charging`
+    // (or sends something that isn't a JSON true/false).
+    final charging = telemetry?.flag('charging') ?? false;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Icon(Icons.battery_std, size: 18),
+        Icon(
+          charging ? Icons.battery_charging_full : Icons.battery_std,
+          size: 18,
+        ),
         const SizedBox(width: 4),
         Text('${battery.round()}%'),
       ],
     );
+  }
+
+  /// The other readings from the latest telemetry, or null if there are
+  /// none: the battery state (text) and the accelerometer (numbers). Each
+  /// is left out when the device doesn't send it.
+  String? _readingsLine(DeviceInfo device) {
+    final telemetry = device.lastTelemetry;
+    if (telemetry == null) return null;
+    final parts = <String>[];
+    final batteryState = telemetry.text('batteryState');
+    if (batteryState != null) parts.add('battery $batteryState');
+    final x = telemetry.number('accelX');
+    final y = telemetry.number('accelY');
+    final z = telemetry.number('accelZ');
+    if (x != null && y != null && z != null) {
+      String f(num v) => v.toStringAsFixed(1);
+      parts.add('accel ${f(x)}, ${f(y)}, ${f(z)}');
+    }
+    return parts.isEmpty ? null : parts.join(' · ');
   }
 
   String _lastSeenLabel(DeviceInfo device) {
